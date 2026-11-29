@@ -61,7 +61,13 @@ MIC="$HERE/mic"                     # microphone
 NET="$HERE/net"                     # MAC address
 VDEC="$HERE/vdec"                   # H.264 decoder microcode and check
 VDEC_FW_SRC="${VDEC_FW_SRC:-}"
-WORK="${WORK:-$(pwd)/tsw-mainline-build}"
+BUILD_HOME="$HOME"
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && command -v getent >/dev/null 2>&1; then
+  BUILD_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)"
+  [ -n "$BUILD_HOME" ] || BUILD_HOME="$HOME"
+fi
+WORK="${WORK:-$BUILD_HOME/tsw-mainline-build}"
+mkdir -p "$WORK"
 KVER="${KVER:-6.12.114}"
 KERNEL_DIR="${KERNEL_DIR:-}"
 KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz}"
@@ -114,6 +120,10 @@ on_exit() {
   return "$status"
 }
 trap on_exit EXIT
+
+case "$WORK" in
+  *[[:space:]]*) die "WORK must not contain spaces (Linux Makefiles cannot build there); set WORK=$BUILD_HOME/tsw-mainline-build" ;;
+esac
 
 binfmt_arm_enabled() {
   local n

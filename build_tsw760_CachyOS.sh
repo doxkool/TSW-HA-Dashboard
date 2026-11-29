@@ -47,7 +47,7 @@
 #   * Microphone: mainline has no AUDIN driver -> the mic/snd-tsw-audin.c module is built here too.
 #   * Camera: mainline has no CSI-2 receiver for Meson8 -> kernel patches 0003-0006 (not yet tested on a panel).
 #   * H.264 decoder: mainline meson-vdec knows only GX -> patch 0007 and meson8_h264.bin.
-#   * Boot logo: U-Boot "prepare" loads LOGO.BMP (logo/logo.bmp) from FAT, else the Crestron logo
+#   * Boot logo: U-Boot "prepare" loads LOGO.BMP (logo/logo-tsw760.bmp) from FAT, else the Crestron logo
 #     from the eMMC logo partition.
 #   * All service messages in the image are in English.
 # =============================================================================
@@ -70,6 +70,7 @@ if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && command -v getent >/de
   [ -n "$BUILD_HOME" ] || BUILD_HOME="$HOME"
 fi
 WORK="${WORK:-$BUILD_HOME/tsw-mainline-build}"
+mkdir -p "$WORK"
 KVER="${KVER:-6.12.114}"
 KERNEL_DIR="${KERNEL_DIR:-}"
 KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz}"
@@ -678,8 +679,8 @@ if ! fatput 2>/dev/null; then
   fatput || die "could not write the kernel/DTB to FAT"
 fi
 # boot logo: without the file U-Boot keeps showing the Crestron logo
-if [ -f "$HERE/logo/logo.bmp" ]; then
-  mcopy -o -i "$FAT" "$HERE/logo/logo.bmp" ::LOGO.BMP || warn "no room in FAT for the boot logo"
+if [ -f "$HERE/logo/logo-tsw760.bmp" ]; then
+  mcopy -o -i "$FAT" "$HERE/logo/logo-tsw760.bmp" ::LOGO.BMP || warn "no room in FAT for the boot logo"
 fi
 mdir -i "$FAT" ::/ | sed 's/^/  /'
 

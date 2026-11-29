@@ -68,6 +68,7 @@ if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && command -v getent >/de
   [ -n "$BUILD_HOME" ] || BUILD_HOME="$HOME"
 fi
 WORK="${WORK:-$BUILD_HOME/tsw-mainline-build}"
+mkdir -p "$WORK"
 KVER="${KVER:-6.12.114}"
 KERNEL_DIR="${KERNEL_DIR:-}"
 KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz}"

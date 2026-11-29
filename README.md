@@ -114,22 +114,22 @@ Pick the script for your panel and host; the second argument is optional (the de
 | TSW-1060 | `sudo ./build_tsw1060_Ubuntu.sh <Crestron card image> [output image]` | `sudo ./build_tsw1060_CachyOS.sh <Crestron card image> [output image]` |
 | TSW-760 | `sudo ./build_tsw760_Ubuntu.sh <Crestron card image> [output image]` | `sudo ./build_tsw760_CachyOS.sh <Crestron card image> [output image]` |
 
-The TSW-760 scripts use the 7 inch vendor DTB settings (`yushan_one_7inch`, 1024×600). The Arch scripts
-detect the host distribution too, so they can also be used on Debian and Ubuntu.
+The TSW-760 scripts use the 7 inch vendor DTB settings (`yushan_one_7inch`, 1024×600) and copy
+`logo/logo-tsw760.bmp`; the TSW-1060 scripts copy `logo/logo.bmp`. The Arch scripts detect the host
+distribution too, so they can also be used on Debian and Ubuntu.
 
 Write the result to a separate microSD of 4 GB or more and keep the original card. The scripts install their
-own tools (cross compiler, debootstrap, qemu-user, mtools). The Ubuntu scripts use
-`./tsw-mainline-build/` relative to the directory you run them from; the Arch scripts use
-`~/tsw-mainline-build/` of the user who invoked `sudo`. Set `WORK` to use another folder; to build again,
-delete `rootfs` in it. The Linux Makefiles cannot build under a path containing spaces, so keep `WORK` and
-`KERNEL_DIR` free of spaces (the default already is). A timestamped transcript of the whole build is written
-to `$WORK/build.log`.
+own tools (cross compiler, debootstrap, qemu-user, mtools). All scripts create `tsw-mainline-build/`
+in the home of the user who invoked `sudo` (`$HOME` when run without it); set `WORK` to use another folder.
+The Linux Makefiles cannot build under a path containing spaces, so the work folder is not placed inside this
+repository when its path has spaces; keep `WORK` and `KERNEL_DIR` free of spaces. To build again, delete
+`rootfs` in the work folder. A timestamped transcript of the whole build is written to `$WORK/build.log`.
 
 Options (environment variables):
 
 | Option | Meaning |
 |---|---|
-| `WORK=dir` | work folder (Ubuntu scripts: `./tsw-mainline-build`; Arch scripts: `~/tsw-mainline-build` of the `sudo` user) |
+| `WORK=dir` | work folder (default `~/tsw-mainline-build` of the `sudo` user; no spaces allowed) |
 | `LOG_FILE=file` | build log (default `$WORK/build.log`) |
 | `JOBS=N` | parallel make jobs (default: `nproc`) |
 | `DTB_DEFAULT=bypass` | default to the DTB without the amplifier DSP mode (`tfa989x` driver, no profile) |
@@ -161,7 +161,7 @@ Log in as `tsw` or `root` over SSH (address from DHCP), on the screen or through
 | `net/` | `tsw-mac` | `sh install.sh` |
 | `camera/` | `tsw-cam-diag.py`: clocks, receiver and sensor registers during a capture | copy, run as root |
 | `vdec/` | `make-meson8-h264-fw.py` (decoder microcode), `tsw-vdec-check` | the build installs the microcode; copy the check, run as root |
-| `logo/` | `logo.bmp` (U-Boot boot logo), `make-logo.py` to make one from a picture | `sh install.sh` (`sh install.sh remove` = Crestron logo) |
+| `logo/` | `logo.bmp` (TSW-1060), `logo-tsw760.bmp` (TSW-760), `make-logo.py` to make one from a picture | `sh install.sh`, `sh install.sh tsw760`, `sh install.sh remove` = Crestron logo |
 
 ## Hardware notes
 
@@ -189,10 +189,11 @@ Log in as `tsw` or `root` over SSH (address from DHCP), on the screen or through
   reversed:** Meson8 canvases cannot swap them (checked on the panel), so the program that reads the frame
   swaps them back (the panel app does it while converting to RGB). The capture buffers are cached (copying a
   frame out of uncached memory cost ffmpeg 28 ms per 720p frame). The CMA pool is 192 MiB.
-- **Boot logo:** U-Boot's `prepare` loads `LOGO.BMP` from the card's FAT partition (1280×800, 24-bit BMP);
-  without the file it shows the Crestron logo from the eMMC `logo` partition, which is never written. The
-  original command is kept in `prepare_crestron`. `make-logo.py picture.png` centres a picture on black
-  (U-Boot clears the screen to black first). Verified on a panel.
+- **Boot logo:** U-Boot's `prepare` loads `LOGO.BMP` from the card's FAT partition (24-bit BMP: 1280×800
+  `logo/logo.bmp` on the TSW-1060, 1024×600 `logo/logo-tsw760.bmp` on the TSW-760); without the file it shows
+  the Crestron logo from the eMMC `logo` partition, which is never written. The original command is kept in
+  `prepare_crestron`. `make-logo.py picture.png` centres a picture on black (U-Boot clears the screen to
+  black first) and makes a 1280×800 file; for the TSW-760 use a 1024×600 BMP. Verified on a panel.
 - **Service messages** are in English only.
 
 ## Checks after boot
