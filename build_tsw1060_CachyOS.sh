@@ -15,22 +15,24 @@
 #   4. image: the first 80 MiB (U-Boot copy, environment, FAT) from the original card image,
 #      kernel/DTB in FAT, U-Boot environment (boots the new kernel via preboot).
 #
-# Usage (Debian 12 / Ubuntu 22.04+ x86_64, root, internet):
+# Usage (Debian 12 / Ubuntu 22.04+ (including 26.04) / Arch or CachyOS x86_64, root, internet):
 #   sudo ./build_tsw_mainline.sh <original Crestron SD image> [output image]
+# On Arch-based hosts the armhf cross compiler comes from the AUR (an AUR helper is required).
 # Options (environment variables):
 #   DTB_DEFAULT=bypass boot the DTB without the DSP mode by default (tfa989x driver)
 #   KERNEL_DIR=path    a ready, clean 6.12.114 source tree instead of downloading it
 #   KERNEL_ONLY=1      build only the kernel, DTBs and modules (no image)
+#   LOG_FILE=file      build log (default: $WORK/build.log)
 #   SND_VOLUME=60%     volume at start (/etc/default/tsw-sound)
-#   DEBIAN_KEYRING=file  Debian keys for debootstrap (Ubuntu 22.04 has no bookworm key: use
-#                      debian-archive-keyring.gpg from the Debian 12 package)
+#   DEBIAN_KEYRING=file  Debian keys for debootstrap (older Ubuntu releases have no bookworm key:
+#                      use debian-archive-keyring.gpg from the Debian 12 package)
 #   PASSWORD=...       password of root and tsw (default tsw)
 #   VDEC_FW_SRC=dir    vendor H.264 microcode headers (m8/ucode/h264) instead of downloading them
 #
 # Details handled here (all verified on a panel):
 #   * Boot: Crestron U-Boot rewrites bootcmd itself -> ";run boot_mainline" at the end of preboot.
 #   * Memory: the DTB has linux,usable-memory-range (the first 2 MiB are firmware).
-#   * Display: simpledrm on the U-Boot buffer @0x07900000 (+ clk_ignore_unused pd_ignore_unused).
+#   * Display: simpledrm on the U-Boot buffer @0x07900000 (+ clk_ignore_unused pd_ignore_unused cpufreq.off=1).
 #   * Network: RMII; random MAC, one per card (tsw-mac, /etc/default/tsw-mac);
 #     the interface name is fixed by net.ifnames=0 -> eth0.
 #   * Sound: the bootloader leaves JTAG on GPIOAO_8..11 (the I2S lines) -> tsw-jtag-off service;
@@ -60,7 +62,12 @@ MIC="$HERE/mic"                     # microphone
 NET="$HERE/net"                     # MAC address
 VDEC="$HERE/vdec"                   # H.264 decoder microcode and check
 VDEC_FW_SRC="${VDEC_FW_SRC:-}"
-WORK="${WORK:-$(pwd)/tsw-mainline-build}"
+BUILD_HOME="$HOME"
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && command -v getent >/dev/null 2>&1; then
+  BUILD_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)"
+  [ -n "$BUILD_HOME" ] || BUILD_HOME="$HOME"
+fi
+WORK="${WORK:-$BUILD_HOME/tsw-mainline-build}"
 KVER="${KVER:-6.12.114}"
 KERNEL_DIR="${KERNEL_DIR:-}"
 KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz}"
@@ -76,6 +83,76 @@ DTB_DEFAULT="${DTB_DEFAULT:-dsp}"
 SND_VOLUME="${SND_VOLUME:-60%}"
 CROSS=arm-linux-gnueabihf-
 
+# --- Build log -------------------------------------------------------------------
+# Keep a full transcript of stdout/stderr; timestamps go on the script's own messages.
+LOG_FILE="${LOG_FILE:-$WORK/build.log}"
+mkdir -p "$(dirname "$LOG_FILE")"
+{
+  printf '\n===== build started %s =====\n' "$(date '+%F %T')"
+  printf '  command: %s\n' "$0 $*"
+  printf '  host: %s (%s)\n' "$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-unknown}" || uname -s)" "$(uname -m)"
+} >> "$LOG_FILE"
+exec 3>&1
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+if [ -t 3 ]; then
+  C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'; C_RED=$'\033[1;31m'; C_OFF=$'\033[0m'
+else
+  C_GREEN=''; C_YELLOW=''; C_RED=''; C_OFF=''
+fi
+log()  { local line="[$(date '+%F %T')] ==> $*"; printf '\n%s%s%s\n' "$C_GREEN" "$line" "$C_OFF" >&3; printf '\n%s\n' "$line" >> "$LOG_FILE"; }
+warn() { local line="[$(date '+%F %T')] warning: $*"; printf '%s%s%s\n' "$C_YELLOW" "$line" "$C_OFF" >&3; printf '%s\n' "$line" >> "$LOG_FILE"; }
+die()  { local line="[$(date '+%F %T')] ERROR: $*"; printf '\n%s%s%s\n' "$C_RED" "$line" "$C_OFF" >&3; printf '\n%s\n' "$line" >> "$LOG_FILE"; exit 1; }
+
+case "$WORK" in
+  *[[:space:]]*) die "WORK must not contain spaces (Linux Makefiles cannot build there); set WORK=$BUILD_HOME/tsw-mainline-build" ;;
+esac
+
+ROOT=""
+cleanup() {
+  [ -n "$ROOT" ] || return 0
+  for m in dev/pts dev proc sys; do mountpoint -q "$ROOT/$m" 2>/dev/null && umount -l "$ROOT/$m" || true; done
+}
+on_exit() {
+  local status=$?
+  if [ "$status" -ne 0 ]; then
+    local line="[$(date '+%F %T')] build failed (exit $status), log: $LOG_FILE"
+    printf '\n%s%s%s\n' "$C_RED" "$line" "$C_OFF" >&3
+    printf '\n%s\n' "$line" >> "$LOG_FILE"
+  fi
+  cleanup
+  return "$status"
+}
+trap on_exit EXIT
+
+binfmt_arm_enabled() {
+  local n
+  for n in qemu-arm qemu-arm-static; do
+    [ -e "/proc/sys/fs/binfmt_misc/$n" ] && grep -qx enabled "/proc/sys/fs/binfmt_misc/$n" && return 0
+  done
+  return 1
+}
+enable_qemu_arm() {
+  binfmt_arm_enabled && return 0
+  if [ -d /proc/sys/fs/binfmt_misc ]; then
+    mountpoint -q /proc/sys/fs/binfmt_misc || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc >/dev/null 2>&1 || true
+    command -v update-binfmts >/dev/null 2>&1 && update-binfmts --enable qemu-arm >/dev/null 2>&1 || true
+    if ! binfmt_arm_enabled; then
+      for conf in /usr/lib/binfmt.d/qemu-arm.conf /etc/binfmt.d/qemu-arm.conf \
+                  /usr/lib/binfmt.d/qemu-arm-static.conf /etc/binfmt.d/qemu-arm-static.conf; do
+        [ -r "$conf" ] || continue
+        IFS= read -r spec < "$conf" || true
+        [ -n "$spec" ] && printf '%s' "$spec" > /proc/sys/fs/binfmt_misc/register 2>/dev/null || true
+        binfmt_arm_enabled && break
+      done
+    fi
+    if ! binfmt_arm_enabled; then
+      command -v systemctl >/dev/null 2>&1 && systemctl restart systemd-binfmt >/dev/null 2>&1 || true
+    fi
+  fi
+  binfmt_arm_enabled
+}
+
 # Layout (512-byte sectors), as on the Crestron card
 P3_START=2048;    P3_SIZE=2048      # U-Boot environment @ 1 MiB
 P1_START=81920;   P1_SIZE=81920     # FAT16: kernel, DTB (+ golden boot.img if it fits)
@@ -83,17 +160,13 @@ P2_START=163840                     # root filesystem up to the end of the image
 IMG_MIB="${IMG_MIB:-3600}"          # fits any "4 GB" card
 
 KADDR=0x12000000; DADDR=0x11800000
-INITARGS="root=/dev/mmcblk0p2 rootwait rw rootfstype=ext4 console=tty0 console=ttyAML0,115200n8 earlycon clk_ignore_unused pd_ignore_unused fbcon=nodefer net.ifnames=0"
+INITARGS="root=/dev/mmcblk0p2 rootwait rw rootfstype=ext4 console=tty0 console=ttyAML0,115200n8 earlycon clk_ignore_unused pd_ignore_unused cpufreq.off=1 fbcon=nodefer net.ifnames=0"
 BOOT_MAINLINE="mmcinfo;fatload mmc 0 $KADDR UIMAGE.TSW;fatload mmc 0 $DADDR TSW1060.DTB;bootm $KADDR - $DADDR"
 
 PACKAGES="systemd,systemd-sysv,dbus,ifupdown,isc-dhcp-client,\
 openssh-server,sudo,iproute2,iputils-ping,procps,psmisc,nano,vim,less,kmod,netbase,ca-certificates,wget,\
 libubootenv-tool,ntpsec-ntpdate,i2c-tools,gpiod,evtest,e2fsprogs,dosfstools,python3,alsa-utils,flac,usbutils,v4l-utils"
 CHROOT_PACKAGES="udev pulseaudio pulseaudio-utils libasound2-plugins"
-
-log()  { echo -e "\n\033[1;32m==> $*\033[0m"; }
-warn() { echo -e "\033[1;33m  warning: $*\033[0m"; }
-die()  { echo -e "\n\033[1;31mERROR: $*\033[0m" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "root is required (sudo)"
 for f in "$KIN/meson8m2-crestron-tsw1060.dts" "$KIN/meson8m2-crestron-tsw1060-tfadsp.dts" "$KIN/config-tsw1060"; do
@@ -156,20 +229,93 @@ fi
 
 # --- 1. Host tools -------------------------------------------------------------
 log "Build tools"
+HOST_ID=""; HOST_LIKE=""
+if [ -r /etc/os-release ]; then
+  HOST_ID="$(. /etc/os-release && printf '%s' "${ID:-}")"
+  HOST_LIKE="$(. /etc/os-release && printf '%s' "${ID_LIKE:-}")"
+fi
+case " $HOST_ID $HOST_LIKE " in
+  *" arch "*) PKG_FAMILY=arch ;;
+  *" debian "*) PKG_FAMILY=apt ;;
+  *)
+    if command -v pacman >/dev/null 2>&1; then PKG_FAMILY=arch
+    elif command -v apt-get >/dev/null 2>&1; then PKG_FAMILY=apt
+    else die "unsupported host ($HOST_ID): install Debian/Ubuntu or Arch/CachyOS"
+    fi ;;
+esac
+log "Package manager: $PKG_FAMILY (host ID: ${HOST_ID:-unknown})"
+
 NEED=""
 need() { command -v "$1" >/dev/null || NEED="$NEED $2"; }
 need make make;  need patch patch;  need gcc gcc;  need bc bc;  need bison bison;  need flex flex;  need perl perl
-need ${CROSS}gcc gcc-arm-linux-gnueabihf;  need mkimage u-boot-tools;  need dtc device-tree-compiler
-need xz xz-utils;  need wget wget;  need depmod kmod;  need python3 python3
-dpkg -s libssl-dev >/dev/null 2>&1 || NEED="$NEED libssl-dev"
-if [ "$KERNEL_ONLY" != 1 ]; then
-  need debootstrap debootstrap;  need qemu-arm-static qemu-user-static;  need mke2fs e2fsprogs
-  need mcopy mtools
-  [ -f "$DEBIAN_KEYRING" ] || NEED="$NEED debian-archive-keyring"
-  dpkg -s binfmt-support >/dev/null 2>&1 || NEED="$NEED binfmt-support"
+if [ "$PKG_FAMILY" = arch ]; then
+  need mkimage uboot-tools;  need dtc dtc
+  need xz xz;  need wget wget;  need depmod kmod;  need python3 python
+  pacman -Qi openssl >/dev/null 2>&1 || NEED="$NEED openssl"
+else
+  need ${CROSS}gcc gcc-arm-linux-gnueabihf;  need mkimage u-boot-tools;  need dtc device-tree-compiler
+  need xz xz-utils;  need wget wget;  need depmod kmod;  need python3 python3
+  dpkg -s libssl-dev >/dev/null 2>&1 || NEED="$NEED libssl-dev"
 fi
-if [ -n "$NEED" ]; then apt-get update && apt-get install -y $NEED; fi
-[ "$KERNEL_ONLY" = 1 ] || update-binfmts --enable qemu-arm >/dev/null 2>&1 || true
+if [ "$KERNEL_ONLY" != 1 ]; then
+  need debootstrap debootstrap;  need mke2fs e2fsprogs;  need mcopy mtools
+  QEMU_CMD=""
+  for q in qemu-arm-static qemu-arm; do
+    if command -v "$q" >/dev/null 2>&1; then QEMU_CMD="$q"; break; fi
+  done
+  if [ -z "$QEMU_CMD" ]; then
+    QEMU_CMD=qemu-arm-static
+    if [ "$PKG_FAMILY" = arch ]; then
+      NEED="$NEED qemu-user-static qemu-user-static-binfmt"
+    elif apt-cache show qemu-user-static 2>/dev/null | grep -q '^Package: qemu-user-static$'; then
+      NEED="$NEED qemu-user-static"
+    else
+      QEMU_CMD=qemu-arm; NEED="$NEED qemu-user qemu-user-binfmt"
+    fi
+  elif [ "$QEMU_CMD" = qemu-arm ]; then
+    if [ "$PKG_FAMILY" = arch ]; then
+      [ -r /usr/lib/binfmt.d/qemu-arm.conf ] || NEED="$NEED qemu-user-binfmt"
+    else
+      dpkg -s qemu-user-binfmt >/dev/null 2>&1 || NEED="$NEED qemu-user-binfmt"
+    fi
+  elif [ "$PKG_FAMILY" = arch ]; then
+    [ -r /usr/lib/binfmt.d/qemu-arm-static.conf ] || [ -r /etc/binfmt.d/qemu-arm-static.conf ] || \
+      NEED="$NEED qemu-user-static-binfmt"
+  fi
+  [ -f "$DEBIAN_KEYRING" ] || NEED="$NEED debian-archive-keyring"
+  [ "$PKG_FAMILY" = arch ] || dpkg -s binfmt-support >/dev/null 2>&1 || NEED="$NEED binfmt-support"
+fi
+if [ -n "$NEED" ]; then
+  log "Installing host packages:$NEED"
+  if [ "$PKG_FAMILY" = arch ]; then
+    pacman -S --noconfirm --needed $NEED
+  else
+    apt-get update && apt-get install -y $NEED
+  fi
+fi
+if [ "$PKG_FAMILY" = arch ] && ! command -v "${CROSS}gcc" >/dev/null 2>&1; then
+  AUR_HELPER=""
+  for h in yay paru; do
+    if command -v "$h" >/dev/null 2>&1; then AUR_HELPER="$h"; break; fi
+  done
+  [ -n "$AUR_HELPER" ] || die "missing ${CROSS}gcc: install an AUR helper (yay/paru) or the AUR package arm-linux-gnueabihf-gcc-bin manually"
+  AUR_RUN=()
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && command -v runuser >/dev/null 2>&1; then
+    AUR_RUN=(runuser -u "$SUDO_USER" --)
+  fi
+  log "Installing the armhf cross compiler from the AUR with $AUR_HELPER"
+  "${AUR_RUN[@]}" "$AUR_HELPER" -S --noconfirm --needed \
+    arm-linux-gnueabihf-gcc-bin arm-linux-gnueabihf-binutils-bin \
+    arm-linux-gnueabihf-glibc-bin arm-linux-gnueabihf-glibc-headers-bin || \
+  "${AUR_RUN[@]}" "$AUR_HELPER" -S --noconfirm --needed arm-linux-gnueabihf-gcc
+fi
+command -v "${CROSS}gcc" >/dev/null 2>&1 || die "${CROSS}gcc not found"
+if [ "$KERNEL_ONLY" != 1 ]; then
+  command -v "$QEMU_CMD" >/dev/null 2>&1 || die "qemu interpreter $QEMU_CMD not found (install qemu-user or qemu-user-static)"
+  log "QEMU interpreter: $(command -v "$QEMU_CMD")"
+  log "Registering qemu-arm with binfmt_misc"
+  enable_qemu_arm || die "cannot register qemu-arm with binfmt_misc (needed for the armhf chroot)"
+fi
 mkdir -p "$WORK"
 
 # --- 2. Kernel -----------------------------------------------------------------
@@ -187,6 +333,9 @@ else
   fi
 fi
 [ -f "$KSRC/Makefile" ] || die "no kernel sources in $KSRC"
+case "$KSRC" in
+  *[[:space:]]*) die "kernel source path contains spaces: $KSRC (copy it to a path without spaces)" ;;
+esac
 
 log "TSW-1060 board and kernel patches"
 DTSDIR="$KSRC/arch/arm/boot/dts/amlogic"
@@ -206,10 +355,10 @@ done
 
 log "Building the kernel ($JOBS jobs; about 25 min on 2 cores)"
 cp "$KIN/config-tsw1060" "$KOUT/.config"
-KM="make -C $KSRC O=$KOUT ARCH=arm CROSS_COMPILE=$CROSS"
-$KM olddefconfig >/dev/null
-$KM -j"$JOBS" zImage modules amlogic/meson8m2-crestron-tsw1060.dtb amlogic/meson8m2-crestron-tsw1060-tfadsp.dtb
-KREL="$($KM -s --no-print-directory kernelrelease)"
+KM=(make -C "$KSRC" O="$KOUT" ARCH=arm CROSS_COMPILE="$CROSS")
+"${KM[@]}" olddefconfig >/dev/null
+"${KM[@]}" -j"$JOBS" zImage modules amlogic/meson8m2-crestron-tsw1060.dtb amlogic/meson8m2-crestron-tsw1060-tfadsp.dtb
+KREL="$("${KM[@]}" -s --no-print-directory kernelrelease)"
 echo "  kernel version: $KREL"
 
 mkimage -A arm -O linux -T kernel -C none -a 0x00208000 -e 0x00208000 -n "tsw1060 $KREL" \
@@ -218,13 +367,13 @@ mkimage -A arm -O linux -T kernel -C none -a 0x00208000 -e 0x00208000 -n "tsw106
 dtc -q -I dtb -O dtb -p 8192 -o "$ART/TSW1060-DSP.DTB" "$KOUT/arch/arm/boot/dts/amlogic/meson8m2-crestron-tsw1060-tfadsp.dtb"
 dtc -q -I dtb -O dtb -p 8192 -o "$ART/TSW1060-BYPASS.DTB" "$KOUT/arch/arm/boot/dts/amlogic/meson8m2-crestron-tsw1060.dtb"
 rm -rf "$ART/modroot"; mkdir -p "$ART/modroot"
-$KM INSTALL_MOD_PATH="$ART/modroot" INSTALL_MOD_STRIP=1 modules_install >/dev/null
+"${KM[@]}" INSTALL_MOD_PATH="$ART/modroot" INSTALL_MOD_STRIP=1 modules_install >/dev/null
 # microphone module: out of tree, built in a copy (M= writes into the source folder)
 rm -rf "$WORK/mic"; mkdir -p "$WORK/mic"
 cp "$MIC/snd-tsw-audin.c" "$WORK/mic/"
 echo 'obj-m := snd-tsw-audin.o' > "$WORK/mic/Kbuild"
-$KM M="$WORK/mic" modules
-$KM M="$WORK/mic" INSTALL_MOD_PATH="$ART/modroot" INSTALL_MOD_STRIP=1 INSTALL_MOD_DIR=extra modules_install >/dev/null
+"${KM[@]}" M="$WORK/mic" modules
+"${KM[@]}" M="$WORK/mic" INSTALL_MOD_PATH="$ART/modroot" INSTALL_MOD_STRIP=1 INSTALL_MOD_DIR=extra modules_install >/dev/null
 rm -f "$ART/modroot/lib/modules/$KREL/build" "$ART/modroot/lib/modules/$KREL/source"
 # H.264 decoder microcode (meson-vdec, patch 0007): built from the vendor 3.10 headers,
 # downloaded from GitHub unless VDEC_FW_SRC names a folder with them; goes with the modules
@@ -237,29 +386,55 @@ ls -l "$ART"
 
 if [ "$KERNEL_ONLY" = 1 ]; then
   log "Done (kernel only): $ART"
+  log "Build finished; log: $LOG_FILE"
   exit 0
 fi
 
 # --- 3. Debian root filesystem ----------------------------------------------------
 ROOT="$WORK/rootfs"
-[ ! -e "$ROOT" ] || die "$ROOT already exists: delete it or set WORK=another_folder"
-cleanup() {
-  for m in dev/pts dev proc sys; do mountpoint -q "$ROOT/$m" 2>/dev/null && umount -l "$ROOT/$m" || true; done
-}
-trap cleanup EXIT
+if [ -e "$ROOT" ]; then
+  if [ -f "$ROOT/debootstrap/debootstrap.log" ] && [ ! -f "$ROOT/etc/passwd" ]; then
+    warn "$ROOT looks like a failed previous debootstrap; removing it"
+    rm -rf "$ROOT"
+  else
+    die "$ROOT already exists: delete it or set WORK=another_folder"
+  fi
+fi
+
+DB_DIR=""
+if [ "$PKG_FAMILY" = arch ]; then
+  DB_DIR="$WORK/debootstrap-dir"
+  mkdir -p "$DB_DIR"
+  for f in /usr/share/debootstrap/*; do
+    [ -e "$f" ] || continue
+    b="$(basename "$f")"
+    [ "$b" = arch ] && continue
+    ln -sfn "$f" "$DB_DIR/$b"
+  done
+  printf 'amd64\n' > "$DB_DIR/arch"
+fi
+DEBOOTSTRAP_CMD=(debootstrap)
+[ -z "$DB_DIR" ] || DEBOOTSTRAP_CMD=(env DEBOOTSTRAP_DIR="$DB_DIR" debootstrap)
 
 log "debootstrap $SUITE armhf (first stage)"
-debootstrap --arch=armhf --variant=minbase --foreign \
+"${DEBOOTSTRAP_CMD[@]}" --arch=armhf --variant=minbase --foreign \
   --keyring="$DEBIAN_KEYRING" \
   --include="$PACKAGES" \
   "$SUITE" "$ROOT" "$MIRROR"
-cp "$(command -v qemu-arm-static)" "$ROOT/usr/bin/"
+QEMU_SRC="$(command -v "$QEMU_CMD")" || die "qemu interpreter $QEMU_CMD not found"
+install -m 755 "$QEMU_SRC" "$ROOT/usr/bin/qemu-arm-static"
+install -m 755 "$QEMU_SRC" "$ROOT/usr/bin/qemu-arm"
 printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"; chmod +x "$ROOT/usr/sbin/policy-rc.d"
 
 log "debootstrap (second stage, through qemu)"
-chroot "$ROOT" /debootstrap/debootstrap --second-stage
-mount -t proc proc "$ROOT/proc"; mount -t sysfs sys "$ROOT/sys"
-mount --bind /dev "$ROOT/dev"; mount --bind /dev/pts "$ROOT/dev/pts"
+mount -t proc proc "$ROOT/proc"
+mount -t sysfs sys "$ROOT/sys"
+mount --bind /dev "$ROOT/dev"
+mount --bind /dev/pts "$ROOT/dev/pts"
+if ! chroot "$ROOT" /usr/bin/qemu-arm-static /bin/sh -c 'DEBOOTSTRAP_DIR=/debootstrap /debootstrap/debootstrap --second-stage'; then
+  [ -f "$ROOT/debootstrap/debootstrap.log" ] && tail -80 "$ROOT/debootstrap/debootstrap.log" >&2 || true
+  die "debootstrap second stage failed (see $ROOT/debootstrap/debootstrap.log)"
+fi
 
 log "System setup"
 cat > "$ROOT/etc/apt/sources.list" <<EOF
@@ -379,6 +554,7 @@ cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null || true
 log "Packages and users (in chroot)"
 cat > "$ROOT/tmp/setup.sh" <<EOF
 set -e
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 apt-get update
 apt-get install -y --no-install-recommends $CHROOT_PACKAGES
@@ -394,7 +570,7 @@ systemctl enable tsw-jtag-off.service tsw-sound.service tsw-backlight.service ts
 rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 apt-get clean
 EOF
-chroot "$ROOT" /bin/sh /tmp/setup.sh
+chroot "$ROOT" /usr/bin/qemu-arm-static /bin/sh /tmp/setup.sh
 rm -f "$ROOT/tmp/setup.sh"
 
 # Sound settings: after installing pulseaudio (the package ships its own versions)
@@ -406,10 +582,10 @@ install -m 644 "$SND/asound.conf" "$ROOT/etc/asound.conf"
 
 log "Kernel modules $KREL"
 tar -C "$ROOT" --keep-directory-symlink -xzf "$ART/modules-$KREL.tar.gz"
-chroot "$ROOT" depmod -a "$KREL"
+chroot "$ROOT" /usr/bin/qemu-arm-static /usr/sbin/depmod -a "$KREL"
 
 cleanup
-rm -f "$ROOT/usr/sbin/policy-rc.d" "$ROOT/usr/bin/qemu-arm-static"
+rm -f "$ROOT/usr/sbin/policy-rc.d" "$ROOT/usr/bin/qemu-arm-static" "$ROOT/usr/bin/qemu-arm"
 rm -rf "$ROOT/var/lib/apt/lists/"* "$ROOT/var/cache/apt/"*.bin
 # machine-id: every card gets its own, systemd creates it on the first boot
 : > "$ROOT/etc/machine-id"; rm -f "$ROOT/var/lib/dbus/machine-id"
@@ -515,8 +691,10 @@ echo "  preboot = $(uenv "$OUT_IMG" get preboot | tail -c 60)"
 echo "  initargs = $(uenv "$OUT_IMG" get initargs)"
 
 log "Done"
+log "Build finished; log: $LOG_FILE"
 cat <<EOF
   Image:          $OUT_IMG ($(du -h --apparent-size "$OUT_IMG" | cut -f1)), kernel $KREL
+  Build log:      $LOG_FILE
   Kernel/DTB/modules separately: $ART  (to update without rebuilding the image)
   Original U-Boot environment: ${OUT_IMG%.img}_env_original.bin
   Login: $USER_NAME / $PASSWORD  (root / $PASSWORD): SSH (eth0, DHCP), screen (tty1), UART ttyAML0 115200

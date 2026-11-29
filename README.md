@@ -1,8 +1,8 @@
 # TSW-linux
 
-Builds a clean Linux microSD image for Crestron TSW-1060 panels (Amlogic S812): Debian 12 with the
-Linux 6.12 LTS kernel. The panel's eMMC is not touched: Crestron U-Boot on eMMC loads the kernel and DTB
-from the card, so going back only takes inserting the original card.
+Builds a clean Linux microSD image for Crestron TSW-1060 and TSW-760 panels (Amlogic S812): Debian 12
+with the Linux 6.12 LTS kernel. The panel's eMMC is not touched: Crestron U-Boot on eMMC loads the kernel
+and DTB from the card, so going back only takes inserting the original card.
 
 ## What the image contains
 
@@ -10,11 +10,12 @@ from the card, so going back only takes inserting the original card.
 |---|---|
 | System | Debian 12 armhf, systemd, OpenSSH, DHCP on `eth0` |
 | Kernel | 6.12.114 + the board description and 7 patches from `kernel/` |
-| Display | simpledrm on the U-Boot framebuffer, 1280×800, console on screen |
+| CPU | fixed at 1.536 GHz (`cpufreq.off=1`); the mainline 1.608 GHz PLL setting does not lock on the S812 |
+| Display | simpledrm on the U-Boot framebuffer, 1280×800 (TSW-1060) or 1024×600 (TSW-760), console on screen |
 | Touch | FT5822, `edt-ft5x06` driver built into the kernel, multitouch |
 | Side buttons | `tsw-buttons`: they are keys of the same controller; provides a virtual touchscreen and keyboard |
 | Sound | AIU I2S → ZL38051 → 2× TFA9890 with the Jabil profile, system-wide PulseAudio |
-| Microphone | `snd-tsw-audin` module (card `TSW1060Mic`); no PulseAudio source yet, the gain is not tuned |
+| Microphone | `snd-tsw-audin` module (card `TSW1060Mic` or `TSW760Mic`); no PulseAudio source yet, the gain is not tuned |
 | Camera | OV5640 on MIPI CSI-2, `ov5640` and `meson8-csi2` modules, capture to memory in UYVY; **not yet tested on a panel** |
 | Video decoder | hardware H.264 up to 1920×1080, `meson-vdec` module (V4L2 M2M, for `h264_v4l2m2m`), microcode `meson8_h264.bin`; works on the panel (tsw-panel decodes its live video with it) |
 | Backlight | `tsw-backlight`: auto brightness, dim and off when idle |
@@ -90,17 +91,36 @@ Pass this file to the build. From WSL, the Desktop is under `/mnt/c/Users/<user>
 
 ## Building
 
-You need Debian 12 or Ubuntu 22.04+ on x86_64, root, internet and an **original Crestron card image** (see
-above). The first 80 MiB come from it: the U-Boot copy, its environment and the FAT partition. That image is
-not in this repository. If it is not a Crestron card image, the build stops at the environment check.
+You need Debian 12, Ubuntu 22.04+ (including 26.04) or an Arch-based distribution (Arch, CachyOS,
+Manjaro) on x86_64, root, internet and an **original Crestron card image** (see above). The first 80 MiB
+come from it: the U-Boot copy, its environment and the FAT partition. That image is not in this repository.
+If it is not a Crestron card image, the build stops at the environment check. On Ubuntu 26.04 the script
+installs `qemu-user` and registers `qemu-arm` with `binfmt_misc`; older releases use `qemu-user-static`.
+
+On Arch/CachyOS the scripts install the repository packages with `pacman` (`uboot-tools`, `dtc`, `xz`,
+`kmod`, `python`, `openssl`, `debootstrap`, `mtools`, `debian-archive-keyring`, `qemu-user-static`,
+`qemu-user-static-binfmt`) and register `qemu-arm-static`. The armhf cross compiler is not in the official
+repositories: install an AUR helper (`yay` or `paru`) first, and the script will install
+`arm-linux-gnueabihf-gcc-bin` (with `yay -S arm-linux-gnueabihf-gcc-bin` as a manual alternative). Run the
+build with `sudo` so the AUR helper can run as your normal user. The scripts also give debootstrap a fixed
+host architecture on CachyOS, where `pacman-conf Architecture` lists several `x86_64_v*` values.
 
 ```bash
 sudo ./build_tsw_mainline.sh <Crestron card image> tsw-1060.img
 ```
 
-Write the result to a separate microSD of 4 GB or more and keep the original card. The script installs its
-own tools (cross compiler, debootstrap, qemu-user-static, mtools). The work folder is
-`tsw-mainline-build/`; to build again, delete `rootfs` in it.
+For a TSW-760 use the second script; it uses the 7 inch vendor DTB settings (`yushan_one_7inch`,
+1024×600):
+
+```bash
+sudo ./build_tsw760_mainline.sh <Crestron card image> tsw-760.img
+```
+
+Write the result to a separate microSD of 4 GB or more and keep the original card. The scripts install their
+own tools (cross compiler, debootstrap, qemu-user, mtools). The work folder is `~/tsw-mainline-build/`
+(or the home of the user who invoked `sudo`); to build again, delete `rootfs` in it. The Linux Makefiles
+cannot build under a path containing spaces, so keep `WORK` and `KERNEL_DIR` free of spaces (the default
+already is). A timestamped transcript of the whole build is written to `~/tsw-mainline-build/build.log`.
 
 Options (environment variables):
 
@@ -109,11 +129,12 @@ Options (environment variables):
 | `DTB_DEFAULT=bypass` | default to the DTB without the amplifier DSP mode (`tfa989x` driver, no profile) |
 | `KERNEL_ONLY=1` | only the kernel, DTBs and modules |
 | `KERNEL_DIR=path` | a ready, clean 6.12.114 tree instead of downloading it |
+| `LOG_FILE=file` | build log (default `~/tsw-mainline-build/build.log`) |
 | `VDEC_FW_SRC=folder` | H.264 microcode headers (`m8/ucode/h264` of the vendor 3.10 kernel) instead of downloading them |
 | `DEBIAN_KEYRING=file` | Debian keys: Ubuntu 22.04 has no bookworm key, use the file from the Debian 12 `debian-archive-keyring` package |
 | `PASSWORD=...` | password of `root` and `tsw` (default `tsw`, change it) |
 | `SND_VOLUME=60%` | volume at start |
-| `NEW_HOSTNAME=...` | hostname (default `tsw-1060`, the same on every panel) |
+| `NEW_HOSTNAME=...` | hostname (default `tsw-1060` or `tsw-760`, the same on every panel) |
 
 Log in as `tsw` or `root` over SSH (address from DHCP), on the screen or through UART `ttyAML0` at 115200.
 
@@ -135,6 +156,11 @@ Log in as `tsw` or `root` over SSH (address from DHCP), on the screen or through
 
 - **Do not touch:** GPIODV_0 (the touch controller disappears), GPIODV_28 (the backlight stays off until a
   power cycle), PMIC DCDC3, the eMMC.
+- **CPU:** cpufreq is disabled with `cpufreq.off=1` and the DTB caps the OPP table at 1.536 GHz. The mainline
+  1.608 GHz setting makes `sys_pll_dco` fail to lock on the S812 and hangs the boot.
+- **TSW-760:** mainline settings come from the card's vendor stage2 DTB `yushan_one_7inch` and U-Boot
+  environment: 1024×600 at `0x07900000`, backlight levels 2–29 and side-button touches around x 1095,
+  y 45/165/295/425/555.
 - **The I2S clock must not stop:** otherwise the TFA9890 DSP loses its profile, so PulseAudio always keeps the
   device open. Microphone capture also takes its clock from playback.
 - **48 kHz only:** ZL38051 and TFA9890 run at this rate, everything is converted to it.
@@ -197,7 +223,8 @@ v4l2-ctl -d /dev/video0 --set-fmt-video=width=1280,height=720,pixelformat=UYVY
 v4l2-ctl -d /dev/video0 --stream-mmap=4 --stream-count=30 --stream-to=frames.uyvy
 ```
 
-Expect `ISP tuning for crestron,tsw-1060` in `dmesg | grep ov5640`. Without it the picture has a magenta cast.
+Expect `ISP tuning for crestron,tsw-1060` or `ISP tuning for crestron,tsw-760` in `dmesg | grep ov5640`.
+Without it the picture has a magenta cast.
 
 Video decoder: `info` shows the module, the clocks and the power registers; `run` encodes a test clip
 (needs `ffmpeg`, not in the image: `apt install ffmpeg`), decodes it in software and with
@@ -221,3 +248,13 @@ Expect `swap64 : 88/90 frames identical`: the bytes of each 64-bit word are reve
 frames come out swapped when the stream is drained at its end (their timestamps are right).
 `... is already open` means another program (often a hung ffmpeg) holds the decoder: the driver allows
 one session.
+
+## Troubleshooting
+
+- Boot stops at `meson_clk_pll_set_rate: pll sys_pll_dco didn't lock`: rebuild with the current DTBs. The
+  build adds `cpufreq.off=1` and caps the CPU OPP table at 1.536 GHz.
+- `Unknown architecture: x86_64 x86_64_v2 x86_64_v3` on CachyOS: use the current scripts; they set
+  `DEBOOTSTRAP_DIR` so debootstrap sees `amd64`.
+- `/tmp/setup.sh: useradd: not found`: delete `~/tsw-mainline-build/rootfs` and rebuild; the current setup
+  script sets the Debian `PATH`.
+- `failed to create output directory`: keep `WORK` and `KERNEL_DIR` free of spaces; the default already is.
