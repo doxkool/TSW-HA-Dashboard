@@ -97,42 +97,53 @@ come from it: the U-Boot copy, its environment and the FAT partition. That image
 If it is not a Crestron card image, the build stops at the environment check. On Ubuntu 26.04 the script
 installs `qemu-user` and registers `qemu-arm` with `binfmt_misc`; older releases use `qemu-user-static`.
 
-On Arch/CachyOS the scripts install the repository packages with `pacman` (`uboot-tools`, `dtc`, `xz`,
+On Arch-based hosts the scripts install the repository packages with `pacman` (`uboot-tools`, `dtc`, `xz`,
 `kmod`, `python`, `openssl`, `debootstrap`, `mtools`, `debian-archive-keyring`, `qemu-user-static`,
 `qemu-user-static-binfmt`) and register `qemu-arm-static`. The armhf cross compiler is not in the official
 repositories: install an AUR helper (`yay` or `paru`) first, and the script will install
 `arm-linux-gnueabihf-gcc-bin` (with `yay -S arm-linux-gnueabihf-gcc-bin` as a manual alternative). Run the
 build with `sudo` so the AUR helper can run as your normal user. The scripts also give debootstrap a fixed
-host architecture on CachyOS, where `pacman-conf Architecture` lists several `x86_64_v*` values.
+host architecture on Arch-based hosts, where `pacman-conf Architecture` can list several `x86_64_v*`
+values.
 
-```bash
-sudo ./build_tsw_mainline.sh <Crestron card image> tsw-1060.img
-```
+Pick the script for your panel and host; the second argument is optional (the defaults are
+`tsw-1060-mainline.img` and `tsw-760-mainline.img`):
 
-For a TSW-760 use the second script; it uses the 7 inch vendor DTB settings (`yushan_one_7inch`,
-1024×600):
+| Panel | Debian / Ubuntu | Arch / CachyOS / Manjaro |
+|---|---|---|
+| TSW-1060 | `sudo ./build_tsw1060_Ubuntu.sh <Crestron card image> [output image]` | `sudo ./build_tsw1060_CachyOS.sh <Crestron card image> [output image]` |
+| TSW-760 | `sudo ./build_tsw760_Ubuntu.sh <Crestron card image> [output image]` | `sudo ./build_tsw760_CachyOS.sh <Crestron card image> [output image]` |
 
-```bash
-sudo ./build_tsw760_mainline.sh <Crestron card image> tsw-760.img
-```
+The TSW-760 scripts use the 7 inch vendor DTB settings (`yushan_one_7inch`, 1024×600). The Arch scripts
+detect the host distribution too, so they can also be used on Debian and Ubuntu.
 
 Write the result to a separate microSD of 4 GB or more and keep the original card. The scripts install their
-own tools (cross compiler, debootstrap, qemu-user, mtools). The work folder is `~/tsw-mainline-build/`
-(or the home of the user who invoked `sudo`); to build again, delete `rootfs` in it. The Linux Makefiles
-cannot build under a path containing spaces, so keep `WORK` and `KERNEL_DIR` free of spaces (the default
-already is). A timestamped transcript of the whole build is written to `~/tsw-mainline-build/build.log`.
+own tools (cross compiler, debootstrap, qemu-user, mtools). The Ubuntu scripts use
+`./tsw-mainline-build/` relative to the directory you run them from; the Arch scripts use
+`~/tsw-mainline-build/` of the user who invoked `sudo`. Set `WORK` to use another folder; to build again,
+delete `rootfs` in it. The Linux Makefiles cannot build under a path containing spaces, so keep `WORK` and
+`KERNEL_DIR` free of spaces (the default already is). A timestamped transcript of the whole build is written
+to `$WORK/build.log`.
 
 Options (environment variables):
 
 | Option | Meaning |
 |---|---|
+| `WORK=dir` | work folder (Ubuntu scripts: `./tsw-mainline-build`; Arch scripts: `~/tsw-mainline-build` of the `sudo` user) |
+| `LOG_FILE=file` | build log (default `$WORK/build.log`) |
+| `JOBS=N` | parallel make jobs (default: `nproc`) |
 | `DTB_DEFAULT=bypass` | default to the DTB without the amplifier DSP mode (`tfa989x` driver, no profile) |
 | `KERNEL_ONLY=1` | only the kernel, DTBs and modules |
+| `KVER=6.12.114` | kernel version to download |
+| `KERNEL_URL=url` | kernel tarball (default: that version from `cdn.kernel.org`) |
 | `KERNEL_DIR=path` | a ready, clean 6.12.114 tree instead of downloading it |
-| `LOG_FILE=file` | build log (default `~/tsw-mainline-build/build.log`) |
+| `IMG_MIB=3600` | output image size in MiB (default fits a 4 GB card) |
+| `SUITE=bookworm` | Debian suite for debootstrap |
+| `MIRROR=url` | Debian mirror for debootstrap |
 | `VDEC_FW_SRC=folder` | H.264 microcode headers (`m8/ucode/h264` of the vendor 3.10 kernel) instead of downloading them |
 | `DEBIAN_KEYRING=file` | Debian keys: Ubuntu 22.04 has no bookworm key, use the file from the Debian 12 `debian-archive-keyring` package |
-| `PASSWORD=...` | password of `root` and `tsw` (default `tsw`, change it) |
+| `USER_NAME=tsw` | regular user in the image |
+| `PASSWORD=...` | password of `root` and that user (default `tsw`, change it) |
 | `SND_VOLUME=60%` | volume at start |
 | `NEW_HOSTNAME=...` | hostname (default `tsw-1060` or `tsw-760`, the same on every panel) |
 
@@ -253,8 +264,8 @@ one session.
 
 - Boot stops at `meson_clk_pll_set_rate: pll sys_pll_dco didn't lock`: rebuild with the current DTBs. The
   build adds `cpufreq.off=1` and caps the CPU OPP table at 1.536 GHz.
-- `Unknown architecture: x86_64 x86_64_v2 x86_64_v3` on CachyOS: use the current scripts; they set
+- `Unknown architecture: x86_64 x86_64_v2 x86_64_v3` on Arch-based hosts: use the current scripts; they set
   `DEBOOTSTRAP_DIR` so debootstrap sees `amd64`.
-- `/tmp/setup.sh: useradd: not found`: delete `~/tsw-mainline-build/rootfs` and rebuild; the current setup
-  script sets the Debian `PATH`.
+- `/tmp/setup.sh: useradd: not found`: delete `$WORK/rootfs` and rebuild; the current setup script sets the
+  Debian `PATH`.
 - `failed to create output directory`: keep `WORK` and `KERNEL_DIR` free of spaces; the default already is.
