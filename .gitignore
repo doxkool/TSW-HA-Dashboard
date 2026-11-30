@@ -17,7 +17,3 @@ modules.order
 
 # recordings
 *.wav
-devices/
-
-# api info
-api.txt
