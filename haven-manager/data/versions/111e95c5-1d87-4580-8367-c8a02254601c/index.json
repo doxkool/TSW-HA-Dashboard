@@ -1,0 +1,57 @@
+{
+  "versions": [
+    {
+      "id": "20261206T000636Z-31b4a915",
+      "label": "tsw760",
+      "created_at": "2026-12-06T00:06:36+00:00",
+      "size": 32217,
+      "summary": {
+        "name": "TSW-760",
+        "width": 1024,
+        "height": 600,
+        "pages": 5,
+        "widgets": 138
+      }
+    },
+    {
+      "id": "20261206T143356Z-8ee11490",
+      "label": "new-tsw760",
+      "created_at": "2026-12-06T14:33:56+00:00",
+      "size": 32230,
+      "summary": {
+        "name": "TSW-760",
+        "width": 1024,
+        "height": 600,
+        "pages": 5,
+        "widgets": 138
+      }
+    },
+    {
+      "id": "20261206T143948Z-194cdd93",
+      "label": "new-new-tsw760",
+      "created_at": "2026-12-06T14:39:48+00:00",
+      "size": 32245,
+      "summary": {
+        "name": "TSW-760",
+        "width": 1024,
+        "height": 600,
+        "pages": 5,
+        "widgets": 138
+      }
+    },
+    {
+      "id": "20261206T150057Z-68de8af2",
+      "label": "new-new-tsw760 (edited)",
+      "created_at": "2026-12-06T15:00:57+00:00",
+      "size": 32246,
+      "summary": {
+        "name": "TSW-760",
+        "width": 1024,
+        "height": 600,
+        "pages": 5,
+        "widgets": 138
+      }
+    }
+  ],
+  "current": "20261206T150057Z-68de8af2"
+}
