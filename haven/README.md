@@ -25,3 +25,12 @@ when present.
 ```
 
 The installer also generates new device configs with this theme by default.
+
+## Example dashboard configs
+
+Ready-to-edit HAven dashboard configs (no token, placeholder entities):
+
+- `dashboard.example.tsw760.json` (1024×600)
+- `dashboard.example.tsw1060.json` (1280×800)
+
+Use them as a starting point: copy/rename, set `device.ha_url`, replace entity IDs with your Home Assistant entities, then upload with `../scripts/upload_haven_config.sh` (or import in `haven-manager`).

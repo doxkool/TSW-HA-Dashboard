@@ -24,6 +24,11 @@ VERSIONS_DIR = DATA_DIR / "versions"
 DATA_FILE = DATA_DIR / "devices.json"
 REPO = ROOT.parent
 UPLOAD_SCRIPT = REPO / "scripts" / "upload_haven_config.sh"
+if not UPLOAD_SCRIPT.exists():
+    # backward compat for older layout / running from moved checkout
+    legacy = REPO / "upload_haven_config.sh"
+    if legacy.exists():
+        UPLOAD_SCRIPT = legacy
 LOCK = threading.Lock()
 
 
